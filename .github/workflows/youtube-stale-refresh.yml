@@ -1,0 +1,32 @@
+# Keeps stored YouTube details under 30 days old (YouTube API rules).
+# Runs refresh_stale_videos.py once a day: refreshes videos not updated in
+# 25+ days, removes ones that are gone, private or no longer embeddable,
+# and trims daily recap clips older than 30 days.
+# Uses the same secrets as the YouTube feed sync workflow.
+name: YouTube stale refresh
+
+on:
+  schedule:
+    - cron: "30 9 * * *"   # 9:30 UTC = 3:30am Chicago
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Most videos to check (45000 = full catch-up, ~900 quota units)"
+        required: false
+        default: "3000"
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests psycopg2-binary
+      - name: Refresh stale videos
+        env:
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: python refresh_stale_videos.py --limit "${{ github.event.inputs.limit || '3000' }}"
