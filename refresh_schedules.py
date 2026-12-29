@@ -114,7 +114,27 @@ def upsert_game(conn, row):
         venue_state=COALESCE(excluded.venue_state,schedules.venue_state),
         neutral_site=excluded.neutral_site,
         broadcasts=COALESCE(excluded.broadcasts,schedules.broadcasts),
-        last_updated=excluded.last_updated""", row)
+        last_updated=excluded.last_updated
+    -- Only when something real changed (2026-12-28, Supabase Disk IO): a
+    -- full pass used to rewrite every game of every season on every run.
+    WHERE (schedules.game_date, schedules.game_time_utc,
+           schedules.home_team_id, schedules.home_team_abbr,
+           schedules.away_team_id, schedules.away_team_abbr,
+           schedules.home_score, schedules.away_score,
+           schedules.game_status, schedules.status_detail,
+           schedules.venue_name, schedules.venue_city, schedules.venue_state,
+           schedules.neutral_site, schedules.broadcasts)
+      IS DISTINCT FROM
+          (excluded.game_date, excluded.game_time_utc,
+           excluded.home_team_id, excluded.home_team_abbr,
+           excluded.away_team_id, excluded.away_team_abbr,
+           excluded.home_score, excluded.away_score,
+           excluded.game_status, excluded.status_detail,
+           COALESCE(excluded.venue_name, schedules.venue_name),
+           COALESCE(excluded.venue_city, schedules.venue_city),
+           COALESCE(excluded.venue_state, schedules.venue_state),
+           excluded.neutral_site,
+           COALESCE(excluded.broadcasts, schedules.broadcasts))""", row)
 
 def resolve_team(conn, league, abbr=None, native_id=None):
     if native_id:
@@ -520,18 +540,28 @@ def sync_nba_daily(conn, days_back=1):
                 status, detail = "Scheduled", st.get("shortDetail", "Scheduled")
                 hs = as_ = None   # don't write scores onto an unplayed game
 
+            # Only rows where something changed (2026-12-28, Disk IO).
             cur = conn.execute("""
                 UPDATE schedules SET
                     home_score=?, away_score=?,
                     game_status=?, status_detail=?, last_updated=?
                 WHERE league='NBA' AND game_date=?
                   AND home_team_abbr=? AND away_team_abbr=?
-            """, (hs, as_, status, detail, now, ds, ha, aa))
+                  AND (CAST(home_score AS text), CAST(away_score AS text),
+                       CAST(game_status AS text), CAST(status_detail AS text))
+                      IS DISTINCT FROM
+                      (CAST(? AS text), CAST(? AS text), CAST(? AS text), CAST(? AS text))
+            """, (hs, as_, status, detail, now, ds, ha, aa, hs, as_, status, detail))
             if cur.rowcount:
                 updated += cur.rowcount
             else:
-                missing += 1
-                log.debug("  [NBA] no row for %s %s@%s" % (ds, aa, ha))
+                there = conn.execute("""
+                    SELECT 1 FROM schedules WHERE league='NBA' AND game_date=?
+                      AND home_team_abbr=? AND away_team_abbr=? LIMIT 1
+                """, (ds, ha, aa)).fetchone()
+                if not there:
+                    missing += 1
+                    log.debug("  [NBA] no row for %s %s@%s" % (ds, aa, ha))
     conn.commit()
     log.info("  [NBA] daily: %d updated%s"
              % (updated, (", %d not in schedule yet" % missing) if missing else ""))
